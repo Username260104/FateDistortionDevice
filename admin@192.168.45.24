@@ -1,0 +1,136 @@
+import sys
+import os
+import struct
+from escpos.printer import Serial
+
+# 설정
+SERIAL_PORT = "/dev/serial0"
+BAUD_RATE = 9600
+
+# 프린터 너비 (dots). 보통 58mm 프린터는 384 dots.
+PRINTER_WIDTH = 384 
+
+def get_printer():
+    if os.name == 'nt':
+        print("[System] 윈도우 환경: 시리얼 포트 연결 시뮬레이션")
+        return None
+    
+    if not os.path.exists(SERIAL_PORT):
+        print(f"[Error] 시리얼 포트 없음: {SERIAL_PORT}")
+        return None
+
+    try:
+        return Serial(devfile=SERIAL_PORT, baudrate=BAUD_RATE, timeout=1)
+    except Exception as e:
+        print(f"[Error] 프린터 연결 실패: {e}")
+        return None
+
+def send_raw(printer, data):
+    """
+    바이트 데이터를 프린터로 전송 (윈도우면 헥사 출력)
+    """
+    if printer:
+        printer._raw(data)
+    else:
+        # 디버그용 헥사 출력
+        # print(f"[Debug] Send: {data}")
+        pass
+
+def print_text_page_mode(printer, text):
+    """
+    Page Mode를 사용하여 텍스트를 회전하여 출력
+    """
+    # 인코딩 (EUC-KR)
+    try:
+        encoded_text = text.encode('euc-kr', errors='replace')
+    except Exception as e:
+        print(f"[Error] 인코딩 실패: {e}")
+        return
+
+    # 1. Page Mode 진입 (ESC L)
+    send_raw(printer, b'\x1b\x4c')
+
+    # 2. 인쇄 영역 설정 (ESC W xL xH yL yH dxL dxH dyL dyH)
+    # x, y : 시작 좌표 (0, 0)
+    # dx : 너비 (프린터 너비)
+    # dy : 높이 (텍스트 길이에 비례하여 충분히 잡아야 함)
+    
+    x = 0
+    y = 0
+    dx = PRINTER_WIDTH
+    
+    # 높이 계산 (대략적인 추정)
+    # 텍스트 한 줄 높이 약 24~48 dots, 줄바꿈 고려
+    # 넉넉하게 잡고, 실제 출력은 데이터만큼 됨
+    lines = text.split('\n')
+    estimated_height = len(lines) * 60 + 100 # 줄당 60dots + 여유 100
+    if estimated_height < 200: estimated_height = 200
+    
+    dy = estimated_height
+
+    # 리틀 엔디안(Little Endian)으로 변환: xL, xH ...
+    cmd_esc_w = b'\x1b\x57' + struct.pack('<4H', x, y, dx, dy)
+    send_raw(printer, cmd_esc_w)
+
+    # 3. 출력 방향 설정 (ESC T n)
+    # n=0: Left to Right
+    # n=1: Bottom to Top
+    # n=2: Right to Left
+    # n=3: Top to Bottom (글자가 90도 회전되어 우측 상단에서 아래로 써짐 - 가로 배너 형태)
+    send_raw(printer, b'\x1b\x54\x03')
+
+    # 4. 데이터 전송
+    send_raw(printer, encoded_text)
+    
+    # 5. Page Mode 버퍼 인쇄 및 Standard Mode 복귀 (ESC FF)
+    # Standard Mode 복귀: ESC FF (Form Feed in Page Mode) prints and returns to standard mode.
+    # 일부 프린터는 ESC FF 대신 0x0C 만 보냄
+    send_raw(printer, b'\x0c')
+
+    print("[System] 출력 명령 전송 완료 (Page Mode)")
+
+def main():
+    print("==============================================")
+    print("      Direct Text Printer (Ver.1.0)           ")
+    print("      Page Mode 회전 출력 프로그램              ")
+    print("==============================================")
+
+    printer = get_printer()
+    
+    if not printer:
+        print("[Warning] 프린터가 연결되지 않았습니다. (시뮬레이션 모드)")
+
+    try:
+        while True:
+            print("\n[Input] 출력할 텍스트를 입력하세요. (종료: 빈 줄에서 엔터)")
+            input_lines = []
+            while True:
+                try:
+                    line = input()
+                    if not line: break
+                    input_lines.append(line)
+                except EOFError:
+                    break
+            
+            if not input_lines:
+                continue
+
+            full_text = "\n".join(input_lines[::-1]) # 줄 순서 반전 처리 (옵션)
+            # 가로 출력 시 줄 순서가 헷갈릴 수 있으므로, 사용자가 입력한 순서가
+            # 위->아래(왼쪽->오른쪽)로 나오게 하려면 반전이 필요할 수도 있음.
+            # 일단 Page Mode의 ESC T 3 특성상 입력 순서대로 우측->좌측(또는 상->하) 진행되므로
+            # 테스트가 필요함. 일단 그대로 전송.
+            full_text = "\n".join(input_lines) 
+
+            print(f"[Processing] '{full_text[:10]}...' 전송 중...")
+            
+            # 페이지 모드 출력
+            print_text_page_mode(printer, full_text)
+            
+    except KeyboardInterrupt:
+        print("\n[System] 종료합니다.")
+        if printer:
+            printer.close()
+
+if __name__ == "__main__":
+    main()
